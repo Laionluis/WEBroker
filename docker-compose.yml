@@ -1,0 +1,106 @@
+version: '3.8'
+
+services:
+  order-accumulator:
+    build:
+      context: .
+      dockerfile: OrderAccumulator/Dockerfile
+    container_name: order-accumulator
+    ports:
+      - "${ACCUMULATOR_PORT:-9898}:9898"
+    networks:
+      - webbroker
+    environment:
+      - DOTNET_USE_POLLING_FILE_WATCHER=1
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "nc", "-zv", "localhost", "9898"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  order-generator-api:
+    build:
+      context: .
+      dockerfile: OrderGenerator.API/Dockerfile
+    container_name: order-generator-api
+    ports:
+      - "${API_PORT:-5000}:5000"
+      - "${API_HTTPS_PORT:-5001}:5001"
+    networks:
+      - webbroker
+    environment:
+      - ASPNETCORE_ENVIRONMENT=${ASPNETCORE_ENVIRONMENT:-Development}
+      - ASPNETCORE_URLS=http://+:5000
+      - FIX_HOST=order-accumulator
+      - FIX_PORT=9898
+    depends_on:
+      order-accumulator:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    container_name: webbroker-frontend
+    ports:
+      - "${FRONTEND_PORT:-3000}:3000"
+    networks:
+      - webbroker
+    environment:
+      - REACT_APP_API_URL=${REACT_APP_API_URL:-http://localhost:5000}
+    depends_on:
+      - order-generator-api
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus-data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--storage.tsdb.retention.time=30d'
+    networks:
+      - webbroker
+    restart: unless-stopped
+    depends_on:
+      - order-generator-api
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    ports:
+      - "${GRAFANA_PORT:-3002}:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin123
+      - GF_INSTALL_PLUGINS=grafana-piechart-panel
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning
+    networks:
+      - webbroker
+    restart: unless-stopped
+    depends_on:
+      - prometheus
+
+networks:
+  webbroker:
+    driver: bridge
+
+volumes:
+  prometheus-data:
+  grafana-data:
